@@ -65,21 +65,37 @@ export default function ExternalWithdraw() {
 
   const usdAmount = coinAmount * price;
 
+  // Fee and minimum are priced in USDT (~ $1), so convert them into the selected coin
+  const feeCoin = useMemo(() => {
+    if (!network || price <= 0) return 0;
+    return network.fee / price;
+  }, [network, price]);
+
+  const minCoin = useMemo(() => {
+    if (!network || price <= 0) return 0;
+    return network.min / price;
+  }, [network, price]);
+
   const receives = useMemo(() => {
     if (!network) return 0;
-    const value = coinAmount - network.fee;
+    const value = coinAmount - feeCoin;
     return value > 0 ? value : 0;
-  }, [coinAmount, network]);
+  }, [coinAmount, feeCoin, network]);
+
+  const belowMin = !!network && coinAmount > 0 && price > 0 && coinAmount < minCoin;
+  const overBalance = coinAmount > selectedCoin.balance;
 
   const isValid = useMemo(() => {
     return (
       !!network &&
+      price > 0 &&
       walletAddress.trim().length >= 10 &&
       coinAmount > 0 &&
-      coinAmount >= (network?.min || 0) &&
+      coinAmount >= minCoin &&
+      coinAmount > feeCoin &&
       coinAmount <= selectedCoin.balance
     );
-  }, [network, walletAddress, coinAmount, selectedCoin]);
+  }, [network, price, walletAddress, coinAmount, minCoin, feeCoin, selectedCoin]);
 
   const handlePaste = async () => {
     try {
@@ -135,8 +151,6 @@ export default function ExternalWithdraw() {
 
   const fieldBorder = (field) =>
     `1px solid ${focusField === field ? "rgba(167,139,250,0.6)" : "rgba(255,255,255,0.1)"}`;
-
-  const overBalance = coinAmount > selectedCoin.balance;
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", display: "flex", flexDirection: "column", minHeight: "100%" }}>
@@ -263,7 +277,10 @@ export default function ExternalWithdraw() {
                 alignItems: "center",
                 gap: 10,
                 borderRadius: 16,
-                border: overBalance ? "1px solid rgba(248,113,113,0.7)" : fieldBorder("amount"),
+                border:
+                  overBalance || belowMin
+                    ? "1px solid rgba(248,113,113,0.7)"
+                    : fieldBorder("amount"),
                 background: "rgba(255,255,255,0.04)",
                 padding: "14px 16px",
                 transition: "border-color 0.2s ease",
@@ -352,6 +369,11 @@ export default function ExternalWithdraw() {
                 Amount is more than your available balance.
               </p>
             )}
+            {!overBalance && belowMin && (
+              <p style={{ margin: "6px 2px 0", fontSize: 12, color: "#F87171" }}>
+                Minimum withdrawal is {fmtCoin(minCoin)} {coin} (≈ ${fmtUsd(network.min)}).
+              </p>
+            )}
           </div>
         </GlowCard>
 
@@ -366,12 +388,21 @@ export default function ExternalWithdraw() {
             gap: 12,
           }}
         >
-          <Row label="Blockchain Fee" value={network ? `${network.fee} ${network.feeUnit}` : "—"} />
-          <Row label="Minimum Withdrawal" value={network ? `${network.min} ${network.feeUnit}` : "—"} />
+          <Row
+            label="Blockchain Fee"
+            value={network ? `${network.fee} ${network.feeUnit}` : "—"}
+            sub={network && price > 0 ? `≈ ${fmtCoin(feeCoin)} ${coin}` : null}
+          />
+          <Row
+            label="Minimum Withdrawal"
+            value={network ? `${network.min} ${network.feeUnit}` : "—"}
+            sub={network && price > 0 ? `≈ ${fmtCoin(minCoin)} ${coin}` : null}
+          />
           <div style={{ height: 1, background: "rgba(255,255,255,0.08)" }} />
           <Row
             label="Recipient Receives"
             value={network ? `${fmtCoin(receives)} ${coin}` : "—"}
+            sub={network && price > 0 ? `≈ $${fmtUsd(receives * price)}` : null}
             highlight
           />
         </div>
@@ -386,18 +417,26 @@ export default function ExternalWithdraw() {
   );
 }
 
-function Row({ label, value, highlight = false }) {
+function Row({ label, value, sub = null, highlight = false }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
       <span style={{ fontSize: 12.5, color: "rgba(255,255,255,0.5)" }}>{label}</span>
-      <span
-        style={{
-          fontSize: highlight ? 14.5 : 13,
-          fontWeight: highlight ? 800 : 600,
-          color: highlight ? "#A78BFA" : "rgba(255,255,255,0.85)",
-        }}
-      >
-        {value}
+      <span style={{ textAlign: "right" }}>
+        <span
+          style={{
+            display: "block",
+            fontSize: highlight ? 14.5 : 13,
+            fontWeight: highlight ? 800 : 600,
+            color: highlight ? "#A78BFA" : "rgba(255,255,255,0.85)",
+          }}
+        >
+          {value}
+        </span>
+        {sub && (
+          <span style={{ display: "block", marginTop: 2, fontSize: 11.5, color: "rgba(255,255,255,0.4)" }}>
+            {sub}
+          </span>
+        )}
       </span>
     </div>
   );
