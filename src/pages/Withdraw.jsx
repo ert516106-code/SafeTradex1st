@@ -7,14 +7,20 @@ import NetworkSelector from "../components/withdraw/NetworkSelector";
 import WithdrawReview from "../components/withdraw/WithdrawReview";
 import WithdrawSuccess from "../components/withdraw/WithdrawSuccess";
 import { useSystemSettings } from "../contexts/SystemSettingsContext";
+import { useAuth } from "../contexts/AuthContext";
+import * as supabaseModule from "../lib/supabase";
 
+// Works whether supabase.js uses `export const supabase` or `export default`
+const supabase = supabaseModule.supabase || supabaseModule.default;
+
+// Balances start at 0 and are filled in from the user's real account.
 export const COINS = [
-  { symbol: "BTC", name: "Bitcoin", balance: 0.0842, color: "#F7931A" },
-  { symbol: "ETH", name: "Ethereum", balance: 1.2451, color: "#627EEA" },
-  { symbol: "USDT", name: "Tether", balance: 4820.55, color: "#26A17B" },
-  { symbol: "BNB", name: "BNB", balance: 3.114, color: "#F3BA2F" },
-  { symbol: "SOL", name: "Solana", balance: 12.87, color: "#9945FF" },
-  { symbol: "XRP", name: "XRP", balance: 940.2, color: "#00A4E4" },
+  { symbol: "BTC", name: "Bitcoin", balance: 0, color: "#F7931A", column: "btc" },
+  { symbol: "ETH", name: "Ethereum", balance: 0, color: "#627EEA", column: "eth" },
+  { symbol: "USDT", name: "Tether", balance: 0, color: "#26A17B", column: "usdt" },
+  { symbol: "BNB", name: "BNB", balance: 0, color: "#F3BA2F", column: "bnb" },
+  { symbol: "SOL", name: "Solana", balance: 0, color: "#9945FF", column: "sol" },
+  { symbol: "XRP", name: "XRP", balance: 0, color: "#00A4E4", column: "xrp" },
 ];
 
 export const NETWORKS = [
@@ -24,6 +30,15 @@ export const NETWORKS = [
   { id: "polygon", label: "Polygon", chain: "Polygon PoS", fee: 0.4, feeUnit: "USDT", min: 5, eta: "~2 minutes" },
   { id: "solana", label: "Solana", chain: "Solana", fee: 0.3, feeUnit: "USDT", min: 2, eta: "~30 seconds" },
 ];
+
+// Copies the real balances from the profiles row into COINS,
+// so every withdraw screen that uses getCoin() sees the real numbers.
+function applyBalances(row) {
+  COINS.forEach((c) => {
+    const value = Number(row?.[c.column]);
+    c.balance = Number.isFinite(value) ? value : 0;
+  });
+}
 
 export function getCoin(symbol) {
   return COINS.find((c) => c.symbol === symbol) || COINS[0];
@@ -79,21 +94,58 @@ function WithdrawDisabledScreen() {
   );
 }
 
+function WithdrawLoadingScreen() {
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}>
+      <p style={{ color: "rgba(255,255,255,0.5)", fontSize: 14 }}>Loading your balances...</p>
+    </div>
+  );
+}
+
 export default function Withdraw() {
   const [draft, setDraft] = useState(initialDraft);
   const [mounted, setMounted] = useState(false);
+  const [balancesLoading, setBalancesLoading] = useState(true);
+  const [balancesVersion, setBalancesVersion] = useState(0);
   const { settings, loading: settingsLoading } = useSystemSettings();
+  const { user } = useAuth();
 
   useEffect(() => {
     const t = setTimeout(() => setMounted(true), 20);
     return () => clearTimeout(t);
   }, []);
 
+  // Load the real balances from the user's profile
+  const refreshBalances = async () => {
+    if (!user) return;
+    try {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("btc, eth, usdt, bnb, sol, xrp")
+        .eq("id", user.id)
+        .single();
+
+      if (error) throw error;
+      applyBalances(data);
+    } catch (err) {
+      console.error("Failed to load balances:", err);
+      applyBalances(null); // falls back to 0 instead of showing fake numbers
+    } finally {
+      setBalancesLoading(false);
+      setBalancesVersion((v) => v + 1);
+    }
+  };
+
+  useEffect(() => {
+    if (user) refreshBalances();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
   const updateDraft = (patch) => setDraft((prev) => ({ ...prev, ...patch }));
   const resetDraft = () => setDraft(initialDraft);
 
   return (
-    <WithdrawContext.Provider value={{ draft, updateDraft, resetDraft }}>
+    <WithdrawContext.Provider value={{ draft, updateDraft, resetDraft, refreshBalances, balancesVersion }}>
       <div
         className={`fixed inset-0 z-50 overflow-x-hidden overflow-y-auto transition-opacity duration-300 ${
           mounted ? "opacity-100" : "opacity-0"
@@ -110,7 +162,9 @@ export default function Withdraw() {
         />
 
         <div className="relative z-10 mx-auto w-full max-w-[520px]" style={{ marginLeft: "auto", marginRight: "auto", maxWidth: "520px", width: "100%" }}>
-          {!settingsLoading && !settings.withdrawals ? (
+          {balancesLoading ? (
+            <WithdrawLoadingScreen />
+          ) : !settingsLoading && !settings.withdrawals ? (
             <WithdrawDisabledScreen />
           ) : (
             <Routes>
