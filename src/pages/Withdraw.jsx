@@ -25,7 +25,7 @@ export const COINS = [
 
 export const NETWORKS = [
   { id: "trc20", label: "TRC20", chain: "TRON", fee: 1, feeUnit: "USDT", min: 5, eta: "~2 minutes" },
-  { id: "erc20", label: "ERC20", chain: "Ethereum", fee: 8.5, feeUnit: "USDT", min: 20, eta: "~10 minutes" },
+  { id: "erc20", label: "ERC20", chain: "Ethereum", fee: 2.8, feeUnit: "USDT", min: 20, eta: "~10 minutes" },
   { id: "bep20", label: "BEP20", chain: "BNB Smart Chain", fee: 0.5, feeUnit: "USDT", min: 5, eta: "~1 minute" },
   { id: "polygon", label: "Polygon", chain: "Polygon PoS", fee: 0.4, feeUnit: "USDT", min: 5, eta: "~2 minutes" },
   { id: "solana", label: "Solana", chain: "Solana", fee: 0.3, feeUnit: "USDT", min: 2, eta: "~30 seconds" },
