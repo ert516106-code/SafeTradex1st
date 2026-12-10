@@ -227,7 +227,6 @@ export default function TradingModal({
 
       if (activeUserId) {
         try {
-          // The backend service does all the math and DB updates
           const savedTrade = await tradeService.createTrade({
             userId: activeUserId,
             coin: coin,
@@ -239,18 +238,10 @@ export default function TradingModal({
             balanceBefore: balanceBeforeTrade,
           });
 
-          // Read the result directly from what the database saved!
+          // 🚨 THE FIX: Read directly from the database response
           const isWin = savedTrade.result === "win";
           const finalProfit = Number(savedTrade.profit);
-
-          // Fetch the new balance just for the UI display
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('usdt')
-            .eq('id', activeUserId)
-            .single();
-            
-          const newBalance = profile?.usdt || balanceAfterDeduction;
+          const newBalance = Number(savedTrade.balance_after);
 
           if (mountedRef.current) {
             clearInterval(priceRef.current);
@@ -264,7 +255,6 @@ export default function TradingModal({
           }
         } catch (err) {
           console.error("Failed to save trade:", err);
-          // Fallback just in case the database completely fails
           if (mountedRef.current) {
             setPhase('result');
             setResult({ win: false, profit: 0 });
