@@ -10,7 +10,8 @@ function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
     return +(entry * (direction === "long" ? 1 + pct : 1 - pct)).toFixed(2);
   }
   if (adminResult === "lose") {
-    return +(entry === "long" ? 1 - pct : 1 + pct)).toFixed(2);
+    // 👇 THIS IS THE LINE THAT HAD THE TYPO 👇
+    return +(entry * (direction === "long" ? 1 - pct : 1 + pct)).toFixed(2);
   }
   return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
 }
