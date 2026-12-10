@@ -2,7 +2,7 @@ import { supabase } from "../lib/supabase";
 
 function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
   const entry = Number(entryPrice);
-  const pct = 0.0008; // 0.08% movement for visual realism
+  const pct = 0.0008; 
 
   if (adminResult === "win") {
     return +(entry * (direction === "long" ? 1 + pct : 1 - pct)).toFixed(2);
@@ -13,17 +13,8 @@ function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
   return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
 }
 
-// 1. Create the trade instantly when the user clicks Confirm
 export async function createTrade({
-  userId,
-  coin,
-  direction,
-  timeframe,
-  amount,
-  payoutPercent,
-  entryPrice,
-  balanceBefore,
-  expiresAt,
+  userId, coin, direction, timeframe, amount, payoutPercent, entryPrice, balanceBefore, expiresAt,
 }) {
   const { data, error } = await supabase
     .from("trade_history")
@@ -46,7 +37,6 @@ export async function createTrade({
   return data;
 }
 
-// 2. Settle the trade when the timer hits 0
 export async function settleTrade(tradeId, adminResult) {
   const { data: trade } = await supabase
     .from("trade_history")
@@ -104,11 +94,10 @@ export async function settleTrade(tradeId, adminResult) {
   return data;
 }
 
-// 3. For the App.jsx background timer (if user leaves the page)
 export async function settleExpiredTrades() {
   const { data: openTrades, error } = await supabase
     .from("trade_history")
-    .select("*, profiles(mode, trade_mode)")
+    .select("*")
     .eq("status", "open")
     .lt("expires_at", new Date().toISOString());
 
@@ -116,7 +105,13 @@ export async function settleExpiredTrades() {
   if (!openTrades || openTrades.length === 0) return;
 
   for (const trade of openTrades) {
-    const userMode = trade.profiles?.mode || trade.profiles?.trade_mode || 'neutral';
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("mode, trade_mode")
+      .eq("id", trade.user_id)
+      .single();
+      
+    const userMode = profile?.mode || profile?.trade_mode || 'neutral';
     await settleTrade(trade.id, userMode);
   }
 }
