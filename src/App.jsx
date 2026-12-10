@@ -39,7 +39,8 @@ import { SystemSettingsProvider, useSystemSettings } from "./contexts/SystemSett
 import MaintenanceScreen from "./components/MaintenanceScreen";
 
 import { settleExpiredTrades } from "./services/tradeService";
-import { removeActiveOrder } from "./lib/orderStore";
+// 🚨 Import getActiveOrders
+import { getActiveOrders, removeActiveOrder } from "./lib/orderStore";
 
 function TradeRoute() {
   const navigate = useNavigate();
@@ -74,22 +75,16 @@ export default function App() {
         // 1. Settle any expired trades in the database
         await settleExpiredTrades();
         
-        // 2. Clean up local UI "Open Orders" list
-        const storedOrders = JSON.parse(localStorage.getItem("active_orders") || "[]");
+        // 2. Clean up local UI "Open Orders" list from memory
+        const currentOrders = getActiveOrders();
         const now = Date.now();
-        let changed = false;
         
-        storedOrders.forEach(order => {
-          if (now > order.startTime + (order.totalSeconds * 1000)) {
+        currentOrders.forEach(order => {
+          // If time is up (plus a 2 second buffer), remove it from the screen
+          if (now > order.startTime + (order.totalSeconds * 1000) + 2000) {
             removeActiveOrder(order.id);
-            changed = true;
           }
         });
-
-        // Force the UI to refresh if we cleared a stuck order
-        if (changed) {
-          window.dispatchEvent(new Event("storage"));
-        }
       } catch (err) {
         console.error("Background settlement error:", err);
       }
