@@ -22,18 +22,22 @@ export async function createTrade({
   payoutPercent,
   entryPrice,
   balanceBefore,
+  forcedResult = null, // 🚨 Added this to skip waiting for the DB fetch
 }) {
-  // 1. Fetch live admin mode
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("mode, trade_mode")
-    .eq("id", userId)
-    .single();
+  let adminResult = forcedResult;
+  
+  // If no forced result is passed, fetch from DB
+  if (!adminResult) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("mode, trade_mode")
+      .eq("id", userId)
+      .single();
+    adminResult = profile?.mode || profile?.trade_mode || "neutral";
+  }
 
-  const adminResult = profile?.mode || profile?.trade_mode || "neutral";
   const exitPrice = calculateExitPrice(entryPrice, direction, adminResult, payoutPercent);
 
-  // 2. Calculate profit based on percentage
   let profit = 0;
   let result = "neutral";
 
@@ -56,7 +60,6 @@ export async function createTrade({
   profit = +profit.toFixed(2);
   const balanceAfter = +(Number(balanceBefore) + profit).toFixed(2);
 
-  // 3. Insert into trade history
   const { data, error } = await supabase
     .from("trade_history")
     .insert({
@@ -79,7 +82,6 @@ export async function createTrade({
 
   if (error) throw new Error(error.message);
 
-  // 🚨 CRITICAL FIX: Update the user's USDT balance in the database
   await supabase
     .from("profiles")
     .update({ usdt: balanceAfter })
