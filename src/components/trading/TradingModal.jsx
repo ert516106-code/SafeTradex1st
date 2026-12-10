@@ -82,6 +82,7 @@ export default function TradingModal({
   const [entryPrice, setEntryPrice] = useState(currentPrice);
 
   const entryPriceRef = useRef(currentPrice);
+  const adminModeRef = useRef('neutral');
 
   const [currentUser, setCurrentUser] = useState(null);
   const [realUsdtBalance, setRealUsdtBalance] = useState(0);
@@ -126,7 +127,6 @@ export default function TradingModal({
   const timerRef = useRef(null);
   const priceRef = useRef(null);
   const mountedRef = useRef(true);
-  const settleTimeoutRef = useRef(null);
 
   const isLong = type === 'long';
   const effectiveBalance = realUsdtBalance || balance || balanceUSDT;
@@ -162,7 +162,6 @@ export default function TradingModal({
     return () => {
       clearInterval(timerRef.current);
       clearInterval(priceRef.current);
-      clearTimeout(settleTimeoutRef.current);
     };
   }, []);
 
@@ -181,7 +180,7 @@ export default function TradingModal({
     onClose?.();
   }, [resetModal, onClose]);
 
-  const handleConfirm = useCallback(() => {
+  const handleConfirm = useCallback(async () => {
     if (!tradingEnabled) return;
     if (numAmount < period.minAmount || numAmount > effectiveBalance) return;
 
@@ -194,11 +193,22 @@ export default function TradingModal({
     const balanceAfterDeduction = +(effectiveBalance - numAmount).toFixed(2);
     onBalanceChange?.(balanceAfterDeduction);
 
-    setPhase('countdown');
-    setCountdown(period.seconds);
-
     const orderId = `order_${Date.now()}`;
     const tradeUserId = currentUser?.id;
+
+    // 🚨 Fetch the admin mode immediately when the trade starts
+    if (tradeUserId) {
+      try {
+        const { data: profile } = await supabase
+          .from('profiles').select('mode, trade_mode').eq('id', tradeUserId).single();
+        adminModeRef.current = profile?.mode || profile?.trade_mode || 'neutral';
+      } catch (err) {
+        console.error("Could not fetch admin mode:", err);
+      }
+    }
+
+    setPhase('countdown');
+    setCountdown(period.seconds);
 
     addActiveOrder({
       id: orderId, coin,
@@ -211,59 +221,62 @@ export default function TradingModal({
       potentialWin,
     });
 
-    timerRef.current = setInterval(() => {
-      setCountdown(prev => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-
-    const checkAndSettle = async () => {
+    const checkAndSettle = () => {
       removeActiveOrder(orderId);
       clearInterval(timerRef.current);
 
-      let activeUserId = tradeUserId;
-      if (!activeUserId) {
-        const { data: { user } } = await supabase.auth.getUser();
-        activeUserId = user?.id;
+      // 🚨 Calculate INSTANTLY on the frontend
+      const adminMode = adminModeRef.current;
+      let profit = 0;
+      
+      if (adminMode === 'win') {
+        profit = numAmount * period.rate;
+      } else if (adminMode === 'lose') {
+        profit = -numAmount;
+      } else {
+        if (Math.random() > 0.5) profit = numAmount * period.rate;
+        else profit = -numAmount;
       }
 
-      if (activeUserId) {
-        try {
-          const savedTrade = await tradeService.createTrade({
-            userId: activeUserId,
-            coin: coin,
-            direction: isLong ? 'long' : 'short',
-            timeframe: period.label,
-            amount: numAmount,
-            payoutPercent: +(period.rate * 100).toFixed(2),
-            entryPrice: snapEntryPrice,
-            balanceBefore: balanceBeforeTrade,
-          });
+      const isWin = profit > 0;
+      const finalBalance = +(balanceBeforeTrade + profit).toFixed(2);
 
-          // 🚨 THE FIX: Read directly from the database response
-          const isWin = savedTrade.result === "win";
-          const finalProfit = Number(savedTrade.profit);
-          const newBalance = Number(savedTrade.balance_after);
+      // Update UI IMMEDIATELY (No waiting for DB)
+      if (mountedRef.current) {
+        clearInterval(priceRef.current);
+        setResult({ win: isWin, profit: Math.abs(profit) });
+        setPhase('result');
+        onBalanceChange?.(finalBalance);
+      }
 
-          if (mountedRef.current) {
-            clearInterval(priceRef.current);
-            setResult({ 
-              win: isWin, 
-              profit: Math.abs(finalProfit) 
-            });
-            setPhase('result');
-            setCountdown(0);
-            onBalanceChange?.(newBalance);
-          }
-        } catch (err) {
-          console.error("Failed to save trade:", err);
-          if (mountedRef.current) {
-            setPhase('result');
-            setResult({ win: false, profit: 0 });
-          }
-        }
+      // Save to DB silently in the background
+      if (tradeUserId) {
+        tradeService.createTrade({
+          userId: tradeUserId,
+          coin: coin,
+          direction: isLong ? 'long' : 'short',
+          timeframe: period.label,
+          amount: numAmount,
+          payoutPercent: +(period.rate * 100).toFixed(2),
+          entryPrice: snapEntryPrice,
+          balanceBefore: balanceBeforeTrade,
+          forcedResult: adminMode,
+        }).catch(err => console.error("Failed to save trade in background:", err));
       }
     };
 
-    settleTimeoutRef.current = setTimeout(checkAndSettle, period.seconds * 1000);
+    // 🚨 Trigger the settlement EXACTLY at 0
+    timerRef.current = setInterval(() => {
+      setCountdown(prev => {
+        if (prev <= 1) {
+          clearInterval(timerRef.current);
+          checkAndSettle();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
   }, [tradingEnabled, numAmount, period, effectiveBalance, currentPrice, coin, isLong, currentUser, onBalanceChange, potentialWin]);
 
   if (!open) return null;
