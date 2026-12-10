@@ -1,5 +1,3 @@
-console.log("🔥🔥🔥 NEW TRADE SERVICE LOADED 🔥🔥🔥");
-
 import { supabase } from "../lib/supabase";
 
 function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
@@ -10,7 +8,6 @@ function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
     return +(entry * (direction === "long" ? 1 + pct : 1 - pct)).toFixed(2);
   }
   if (adminResult === "lose") {
-    // 👇 THIS IS THE LINE THAT HAD THE TYPO 👇
     return +(entry * (direction === "long" ? 1 - pct : 1 + pct)).toFixed(2);
   }
   return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
@@ -26,6 +23,7 @@ export async function createTrade({
   entryPrice,
   balanceBefore,
 }) {
+  // 1. Fetch live admin mode
   const { data: profile } = await supabase
     .from("profiles")
     .select("mode, trade_mode")
@@ -33,11 +31,9 @@ export async function createTrade({
     .single();
 
   const adminResult = profile?.mode || profile?.trade_mode || "neutral";
-  
-  console.log("🚨 ADMIN MODE DETECTED:", adminResult);
-
   const exitPrice = calculateExitPrice(entryPrice, direction, adminResult, payoutPercent);
 
+  // 2. Calculate profit based on percentage
   let profit = 0;
   let result = "neutral";
 
@@ -60,8 +56,7 @@ export async function createTrade({
   profit = +profit.toFixed(2);
   const balanceAfter = +(Number(balanceBefore) + profit).toFixed(2);
 
-  console.log("🚨 CALCULATED PROFIT:", profit);
-
+  // 3. Insert into trade history
   const { data, error } = await supabase
     .from("trade_history")
     .insert({
@@ -83,6 +78,13 @@ export async function createTrade({
     .single();
 
   if (error) throw new Error(error.message);
+
+  // 🚨 CRITICAL FIX: Update the user's USDT balance in the database
+  await supabase
+    .from("profiles")
+    .update({ usdt: balanceAfter })
+    .eq("id", userId);
+
   return data;
 }
 
