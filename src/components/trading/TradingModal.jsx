@@ -80,7 +80,6 @@ export default function TradingModal({
   const [result, setResult] = useState(null);
   const [livePrice, setLivePrice] = useState(currentPrice);
   const [entryPrice, setEntryPrice] = useState(currentPrice);
-  const [tradeId, setTradeId] = useState(null);
 
   const entryPriceRef = useRef(currentPrice);
   const adminModeRef = useRef('neutral');
@@ -174,7 +173,6 @@ export default function TradingModal({
     setAmount('');
     setPeriod(periods[0]);
     setLivePrice(currentPrice);
-    setTradeId(null);
   }, [currentPrice]);
 
   const handleClose = useCallback(() => {
@@ -198,7 +196,6 @@ export default function TradingModal({
     const orderId = `order_${Date.now()}`;
     const tradeUserId = currentUser?.id;
 
-    // 🚨 Fetch Admin Mode Right Away
     if (tradeUserId) {
       try {
         const { data: profile } = await supabase
@@ -209,7 +206,7 @@ export default function TradingModal({
       }
     }
 
-    // 🚨 Save to DB IMMEDIATELY so it doesn't get stuck if you leave the page
+    // Save to DB immediately
     let dbTradeId = null;
     if (tradeUserId) {
       try {
@@ -226,7 +223,6 @@ export default function TradingModal({
           expiresAt: expiresAt
         });
         dbTradeId = createdTrade.id;
-        setTradeId(dbTradeId);
       } catch (err) {
         console.error("Failed to create trade in DB:", err);
       }
@@ -246,11 +242,10 @@ export default function TradingModal({
       potentialWin,
     });
 
-    const checkAndSettle = async () => {
+    const checkAndSettle = () => {
       removeActiveOrder(orderId);
       clearInterval(timerRef.current);
 
-      // 🚨 Instantly calculate for the UI
       const adminMode = adminModeRef.current;
       let profit = 0;
       
@@ -268,13 +263,11 @@ export default function TradingModal({
         onBalanceChange?.(finalBalance);
       }
 
-      // 🚨 Settle in the background DB
       if (dbTradeId) {
         tradeService.settleTrade(dbTradeId, adminMode).catch(err => console.error(err));
       }
     };
 
-    // 🚨 Trigger the settlement EXACTLY at 0
     timerRef.current = setInterval(() => {
       setCountdown(prev => {
         if (prev <= 1) {
