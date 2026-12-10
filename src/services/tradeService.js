@@ -1,3 +1,5 @@
+console.log("🔥🔥🔥 NEW TRADE SERVICE LOADED 🔥🔥🔥");
+
 import { supabase } from "../lib/supabase";
 
 function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
@@ -8,7 +10,7 @@ function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
     return +(entry * (direction === "long" ? 1 + pct : 1 - pct)).toFixed(2);
   }
   if (adminResult === "lose") {
-    return +(entry * (direction === "long" ? 1 - pct : 1 + pct)).toFixed(2);
+    return +(entry === "long" ? 1 - pct : 1 + pct)).toFixed(2);
   }
   return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
 }
@@ -23,9 +25,6 @@ export async function createTrade({
   entryPrice,
   balanceBefore,
 }) {
-  // 🚨 DEBUG LOG 1: Check if this file is actually running
-  console.log("🚨 TRADE SERVICE RUNNING! Fetching live admin mode...");
-
   const { data: profile } = await supabase
     .from("profiles")
     .select("mode, trade_mode")
@@ -34,7 +33,6 @@ export async function createTrade({
 
   const adminResult = profile?.mode || profile?.trade_mode || "neutral";
   
-  // 🚨 DEBUG LOG 2: See what the admin mode is
   console.log("🚨 ADMIN MODE DETECTED:", adminResult);
 
   const exitPrice = calculateExitPrice(entryPrice, direction, adminResult, payoutPercent);
@@ -61,7 +59,6 @@ export async function createTrade({
   profit = +profit.toFixed(2);
   const balanceAfter = +(Number(balanceBefore) + profit).toFixed(2);
 
-  // 🚨 DEBUG LOG 3: See the calculated profit before saving
   console.log("🚨 CALCULATED PROFIT:", profit);
 
   const { data, error } = await supabase
