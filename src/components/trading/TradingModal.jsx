@@ -80,6 +80,7 @@ export default function TradingModal({
   const [result, setResult] = useState(null);
   const [livePrice, setLivePrice] = useState(currentPrice);
   const [entryPrice, setEntryPrice] = useState(currentPrice);
+  const [tradeId, setTradeId] = useState(null);
 
   const entryPriceRef = useRef(currentPrice);
   const adminModeRef = useRef('neutral');
@@ -173,6 +174,7 @@ export default function TradingModal({
     setAmount('');
     setPeriod(periods[0]);
     setLivePrice(currentPrice);
+    setTradeId(null);
   }, [currentPrice]);
 
   const handleClose = useCallback(() => {
@@ -196,7 +198,7 @@ export default function TradingModal({
     const orderId = `order_${Date.now()}`;
     const tradeUserId = currentUser?.id;
 
-    // 🚨 Fetch the admin mode immediately when the trade starts
+    // 🚨 Fetch Admin Mode Right Away
     if (tradeUserId) {
       try {
         const { data: profile } = await supabase
@@ -204,6 +206,29 @@ export default function TradingModal({
         adminModeRef.current = profile?.mode || profile?.trade_mode || 'neutral';
       } catch (err) {
         console.error("Could not fetch admin mode:", err);
+      }
+    }
+
+    // 🚨 Save to DB IMMEDIATELY so it doesn't get stuck if you leave the page
+    let dbTradeId = null;
+    if (tradeUserId) {
+      try {
+        const expiresAt = new Date(Date.now() + period.seconds * 1000).toISOString();
+        const createdTrade = await tradeService.createTrade({
+          userId: tradeUserId,
+          coin: coin,
+          direction: isLong ? 'long' : 'short',
+          timeframe: period.label,
+          amount: numAmount,
+          payoutPercent: +(period.rate * 100).toFixed(2),
+          entryPrice: snapEntryPrice,
+          balanceBefore: balanceBeforeTrade,
+          expiresAt: expiresAt
+        });
+        dbTradeId = createdTrade.id;
+        setTradeId(dbTradeId);
+      } catch (err) {
+        console.error("Failed to create trade in DB:", err);
       }
     }
 
@@ -221,27 +246,21 @@ export default function TradingModal({
       potentialWin,
     });
 
-    const checkAndSettle = () => {
+    const checkAndSettle = async () => {
       removeActiveOrder(orderId);
       clearInterval(timerRef.current);
 
-      // 🚨 Calculate INSTANTLY on the frontend
+      // 🚨 Instantly calculate for the UI
       const adminMode = adminModeRef.current;
       let profit = 0;
       
-      if (adminMode === 'win') {
-        profit = numAmount * period.rate;
-      } else if (adminMode === 'lose') {
-        profit = -numAmount;
-      } else {
-        if (Math.random() > 0.5) profit = numAmount * period.rate;
-        else profit = -numAmount;
-      }
+      if (adminMode === 'win') profit = numAmount * period.rate;
+      else if (adminMode === 'lose') profit = -numAmount;
+      else profit = Math.random() > 0.5 ? numAmount * period.rate : -numAmount;
 
       const isWin = profit > 0;
       const finalBalance = +(balanceBeforeTrade + profit).toFixed(2);
 
-      // Update UI IMMEDIATELY (No waiting for DB)
       if (mountedRef.current) {
         clearInterval(priceRef.current);
         setResult({ win: isWin, profit: Math.abs(profit) });
@@ -249,19 +268,9 @@ export default function TradingModal({
         onBalanceChange?.(finalBalance);
       }
 
-      // Save to DB silently in the background
-      if (tradeUserId) {
-        tradeService.createTrade({
-          userId: tradeUserId,
-          coin: coin,
-          direction: isLong ? 'long' : 'short',
-          timeframe: period.label,
-          amount: numAmount,
-          payoutPercent: +(period.rate * 100).toFixed(2),
-          entryPrice: snapEntryPrice,
-          balanceBefore: balanceBeforeTrade,
-          forcedResult: adminMode,
-        }).catch(err => console.error("Failed to save trade in background:", err));
+      // 🚨 Settle in the background DB
+      if (dbTradeId) {
+        tradeService.settleTrade(dbTradeId, adminMode).catch(err => console.error(err));
       }
     };
 
