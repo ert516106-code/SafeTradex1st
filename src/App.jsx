@@ -38,12 +38,9 @@ import { MarketProvider } from "./contexts/MarketContext";
 import { SystemSettingsProvider, useSystemSettings } from "./contexts/SystemSettingsContext";
 import MaintenanceScreen from "./components/MaintenanceScreen";
 
-// 🚨 NEW IMPORTS FOR THE BACKGROUND TIMER
 import { settleExpiredTrades } from "./services/tradeService";
 import { removeActiveOrder } from "./lib/orderStore";
 
-// OptionsTrading expects an onBack callback rather than being router-aware,
-// so this thin wrapper hooks it up to the router.
 function TradeRoute() {
   const navigate = useNavigate();
   return <OptionsTrading onBack={() => navigate(-1)} />;
@@ -56,8 +53,6 @@ function MaintenanceGate({ children }) {
   return children;
 }
 
-// Routes where the floating customer service bubble should be hidden
-// (splash screen, and screens where it overlaps trade/asset UI).
 const HIDE_SUPPORT_WIDGET_PREFIXES = ["/trade", "/assets"];
 const HIDE_SUPPORT_WIDGET_EXACT = ["/"];
 
@@ -73,31 +68,34 @@ function SupportWidgetGate() {
 }
 
 export default function App() {
-  // 🚨 BACKGROUND TIMER: Settles trades in DB and cleans up UI if user leaves the modal
   useEffect(() => {
     const checkTrades = async () => {
       try {
         // 1. Settle any expired trades in the database
         await settleExpiredTrades();
         
-        // 2. Clean up local UI "Open Orders" list so it doesn't get stuck at 00:00
+        // 2. Clean up local UI "Open Orders" list
         const storedOrders = JSON.parse(localStorage.getItem("active_orders") || "[]");
         const now = Date.now();
+        let changed = false;
         
         storedOrders.forEach(order => {
           if (now > order.startTime + (order.totalSeconds * 1000)) {
             removeActiveOrder(order.id);
+            changed = true;
           }
         });
+
+        // Force the UI to refresh if we cleared a stuck order
+        if (changed) {
+          window.dispatchEvent(new Event("storage"));
+        }
       } catch (err) {
         console.error("Background settlement error:", err);
       }
     };
 
-    // Run once immediately
     checkTrades();
-
-    // Then run every 3 seconds
     const interval = setInterval(checkTrades, 3000);
 
     return () => clearInterval(interval);
@@ -144,7 +142,6 @@ export default function App() {
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
 
-              {/* ✅ Customer Service Widget – hidden on Splash, Trade (OptionsTrading), and Assets pages */}
               <SupportWidgetGate />
             </MaintenanceGate>
           </MarketProvider>
