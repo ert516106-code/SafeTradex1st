@@ -36,9 +36,17 @@ export async function createTrade({
   amount,
   payoutPercent,
   entryPrice,
-  adminResult = "neutral",
   balanceBefore,
 }) {
+  // 🚨 THE FIX: Fetch the live admin setting directly from the database!
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("mode, trade_mode")
+    .eq("id", userId)
+    .single();
+
+  const adminResult = profile?.mode || profile?.trade_mode || "neutral";
+
   // 1. Calculate exit price from entry (deterministic, realistic)
   const exitPrice = calculateExitPrice(entryPrice, direction, adminResult, payoutPercent);
 
