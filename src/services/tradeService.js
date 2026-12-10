@@ -13,6 +13,7 @@ function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
   return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
 }
 
+// 1. Create the trade instantly when the user clicks Confirm
 export async function createTrade({
   userId,
   coin,
@@ -22,44 +23,8 @@ export async function createTrade({
   payoutPercent,
   entryPrice,
   balanceBefore,
-  forcedResult = null, // 🚨 Added this to skip waiting for the DB fetch
+  expiresAt,
 }) {
-  let adminResult = forcedResult;
-  
-  // If no forced result is passed, fetch from DB
-  if (!adminResult) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("mode, trade_mode")
-      .eq("id", userId)
-      .single();
-    adminResult = profile?.mode || profile?.trade_mode || "neutral";
-  }
-
-  const exitPrice = calculateExitPrice(entryPrice, direction, adminResult, payoutPercent);
-
-  let profit = 0;
-  let result = "neutral";
-
-  if (adminResult === "win") {
-    profit = (Number(amount) * Number(payoutPercent)) / 100;
-    result = "win";
-  } else if (adminResult === "lose") {
-    profit = -Number(amount);
-    result = "lose";
-  } else {
-    if (Math.random() > 0.5) {
-      profit = (Number(amount) * Number(payoutPercent)) / 100;
-      result = "win";
-    } else {
-      profit = -Number(amount);
-      result = "lose";
-    }
-  }
-
-  profit = +profit.toFixed(2);
-  const balanceAfter = +(Number(balanceBefore) + profit).toFixed(2);
-
   const { data, error } = await supabase
     .from("trade_history")
     .insert({
@@ -70,13 +35,62 @@ export async function createTrade({
       amount,
       payout_percent: payoutPercent,
       entry_price: Number(entryPrice),
-      exit_price: exitPrice,
-      profit: profit,
-      result: result, 
+      status: "open",
       balance_before: balanceBefore,
-      balance_after: balanceAfter,
-      status: "completed",
+      expires_at: expiresAt,
     })
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+// 2. Settle the trade when the timer hits 0
+export async function settleTrade(tradeId, adminResult) {
+  const { data: trade } = await supabase
+    .from("trade_history")
+    .select("*")
+    .eq("id", tradeId)
+    .single();
+
+  if (!trade || trade.status === "closed") return null;
+
+  let profit = 0;
+  let result = "neutral";
+
+  if (adminResult === "win") {
+    profit = (Number(trade.amount) * Number(trade.payout_percent)) / 100;
+    result = "win";
+  } else if (adminResult === "lose") {
+    profit = -Number(trade.amount);
+    result = "lose";
+  } else {
+    if (Math.random() > 0.5) {
+      profit = (Number(trade.amount) * Number(trade.payout_percent)) / 100;
+      result = "win";
+    } else {
+      profit = -Number(trade.amount);
+      result = "lose";
+    }
+  }
+
+  profit = +profit.toFixed(2);
+  const exitPrice = calculateExitPrice(trade.entry_price, trade.direction, adminResult, trade.payout_percent);
+  const balanceAfter = +(Number(trade.balance_before) + profit).toFixed(2);
+
+  const { data, error } = await supabase
+    .from("trade_history")
+    .update({
+      status: "closed",
+      outcome: result,
+      profit: profit,
+      result: result,
+      exit_price: exitPrice,
+      balance_after: balanceAfter,
+      closed_at: new Date().toISOString(),
+    })
+    .eq("id", tradeId)
     .select()
     .single();
 
@@ -85,9 +99,26 @@ export async function createTrade({
   await supabase
     .from("profiles")
     .update({ usdt: balanceAfter })
-    .eq("id", userId);
+    .eq("id", trade.user_id);
 
   return data;
+}
+
+// 3. For the App.jsx background timer (if user leaves the page)
+export async function settleExpiredTrades() {
+  const { data: openTrades, error } = await supabase
+    .from("trade_history")
+    .select("*, profiles(mode, trade_mode)")
+    .eq("status", "open")
+    .lt("expires_at", new Date().toISOString());
+
+  if (error) throw error;
+  if (!openTrades || openTrades.length === 0) return;
+
+  for (const trade of openTrades) {
+    const userMode = trade.profiles?.mode || trade.profiles?.trade_mode || 'neutral';
+    await settleTrade(trade.id, userMode);
+  }
 }
 
 export async function getUserTrades(userId) {
