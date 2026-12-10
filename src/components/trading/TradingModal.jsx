@@ -57,22 +57,6 @@ const InfoRow = ({ label, value, valueColor, bold }) => (
   </div>
 );
 
-// Local, deterministic exit price — MUST match the logic in tradeService.js
-// Small 0.08% movement keeps the exit price within ~$67 of the entry on BTC.
-function computeLocalExitPrice(entryPrice, direction, adminResult, payoutPercent) {
-  const entry = Number(entryPrice);
-  const pct = 0.0008; // 0.08%
-
-  if (adminResult === 'win') {
-    return +(entry * (direction === 'long' ? 1 + pct : 1 - pct)).toFixed(2);
-  }
-  if (adminResult === 'lose') {
-    return +(entry * (direction === 'long' ? 1 - pct : 1 + pct)).toFixed(2);
-  }
-  // Neutral — almost no change
-  return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
-}
-
 export default function TradingModal({
   open, onClose, type = 'long', coin: coinProp = 'BTC', coinId,
   balance = 0, balanceUSDT = 0, balanceCoin = 0,
@@ -120,7 +104,6 @@ export default function TradingModal({
     loadUserAndBalance();
   }, [open, onBalanceChange]);
 
-  // Sync UI display with real market price while idle
   useEffect(() => {
     if (open && currentPrice > 0 && phase === 'idle') {
       setLivePrice(currentPrice);
@@ -152,7 +135,6 @@ export default function TradingModal({
   const totalDeduct = useMemo(() => +(numAmount + fee).toFixed(4), [numAmount, fee]);
   const potentialWin = useMemo(() => +(numAmount * period.rate).toFixed(2), [numAmount, period]);
 
-  // Live animation — drift from locked entry price, clamp so it never diverges much
   useEffect(() => {
     if (phase !== 'countdown') {
       clearInterval(priceRef.current);
@@ -184,29 +166,6 @@ export default function TradingModal({
     };
   }, []);
 
-  const persistTrade = useCallback(async ({ transaction, balanceBefore, balanceAfter, userId }) => {
-    if (!userId) return;
-    try {
-      await tradeService.createTrade({
-        userId,
-        coin: transaction.coin,
-        direction: transaction.isLong ? 'long' : 'short',
-        timeframe: transaction.period,
-        amount: transaction.amount,
-        payoutPercent: +(period.rate * 100).toFixed(2),
-        entryPrice: transaction.entryPrice,
-        adminResult: transaction.adminResult,
-        balanceBefore,
-      });
-
-      const { error: balanceError } = await supabase
-        .from('profiles').update({ usdt: balanceAfter }).eq('id', userId);
-      if (balanceError) throw new Error(balanceError.message);
-    } catch (err) {
-      console.error('Failed to save trade:', err);
-    }
-  }, [period]);
-
   const resetModal = useCallback(() => {
     clearInterval(timerRef.current);
     clearInterval(priceRef.current);
@@ -226,7 +185,6 @@ export default function TradingModal({
     if (!tradingEnabled) return;
     if (numAmount < period.minAmount || numAmount > effectiveBalance) return;
 
-    // LOCK the entry price to the real market price
     const snapEntryPrice = currentPrice;
     entryPriceRef.current = snapEntryPrice;
     setEntryPrice(snapEntryPrice);
@@ -261,90 +219,56 @@ export default function TradingModal({
       removeActiveOrder(orderId);
       clearInterval(timerRef.current);
 
-      // Fetch admin decision
-      let adminMode = 'neutral';
       let activeUserId = tradeUserId;
-      try {
-        if (!activeUserId) {
-          const { data: { user } } = await supabase.auth.getUser();
-          activeUserId = user?.id;
-        }
-        if (activeUserId) {
-          const { data: profileData, error } = await supabase
-            .from('profiles').select('mode').eq('id', activeUserId).single();
-          if (!error && profileData) adminMode = profileData.mode || 'neutral';
-        }
-      } catch (err) {
-        console.error("Error checking admin mode:", err);
+      if (!activeUserId) {
+        const { data: { user } } = await supabase.auth.getUser();
+        activeUserId = user?.id;
       }
-
-      // --- DETERMINISTIC EXIT PRICE (same math as tradeService) ---
-      const finalExitPrice = computeLocalExitPrice(
-        entryPriceRef.current,
-        isLong ? 'long' : 'short',
-        adminMode,
-        period.rate * 100
-      );
-
-      // Compute profit for UI
-      const qty = numAmount / entryPriceRef.current;
-      let profit;
-      if (isLong) {
-        profit = (finalExitPrice - entryPriceRef.current) * qty;
-      } else {
-        profit = (entryPriceRef.current - finalExitPrice) * qty;
-      }
-
-      let win = profit > 0;
-
-      if (adminMode === 'win') {
-        win = true;
-        profit = potentialWin;
-      } else if (adminMode === 'lose') {
-        win = false;
-        profit = -numAmount;
-      } else {
-        profit = +profit.toFixed(2);
-      }
-
-      const updatedBalance = +(balanceAfterDeduction + numAmount + profit).toFixed(2);
-
-      const transaction = {
-        coin,
-        isLong,
-        period: period.label,
-        amount: numAmount,
-        entryPrice: entryPriceRef.current,
-        exitPrice: finalExitPrice,
-        win,
-        profit: Math.abs(profit),
-        adminResult: adminMode,
-        timestamp: Date.now(),
-      };
-
-      onBalanceChange?.(updatedBalance);
-      onTradeComplete?.(transaction);
-      onOrderComplete?.(transaction);
 
       if (activeUserId) {
-        await persistTrade({
-          transaction,
-          balanceBefore: balanceBeforeTrade,
-          balanceAfter: updatedBalance,
-          userId: activeUserId,
-        });
-      }
+        try {
+          // 🚨 The backend service does all the math and DB updates now!
+          await tradeService.createTrade({
+            userId: activeUserId,
+            coin: coin,
+            direction: isLong ? 'long' : 'short',
+            timeframe: period.label,
+            amount: numAmount,
+            payoutPercent: +(period.rate * 100).toFixed(2),
+            entryPrice: snapEntryPrice,
+            balanceBefore: balanceBeforeTrade,
+          });
 
-      if (mountedRef.current) {
-        clearInterval(priceRef.current);
-        setResult({ win, profit: Math.abs(profit) });
-        setPhase('result');
-        setCountdown(0);
+          // Fetch the new balance from the database
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('usdt')
+            .eq('id', activeUserId)
+            .single();
+            
+          if (profile) {
+            const newBalance = profile.usdt || 0;
+            const isWin = newBalance > balanceBeforeTrade;
+            
+            if (mountedRef.current) {
+              clearInterval(priceRef.current);
+              setResult({ 
+                win: isWin, 
+                profit: Math.abs(newBalance - balanceBeforeTrade) 
+              });
+              setPhase('result');
+              setCountdown(0);
+              onBalanceChange?.(newBalance);
+            }
+          }
+        } catch (err) {
+          console.error("Failed to save trade:", err);
+        }
       }
     };
 
     settleTimeoutRef.current = setTimeout(checkAndSettle, period.seconds * 1000);
-  }, [tradingEnabled, numAmount, period, effectiveBalance, currentPrice, coin, isLong, potentialWin, systemSettings, currentUser, onBalanceChange, onTradeComplete, onOrderComplete, persistTrade]);
+  }, [tradingEnabled, numAmount, period, effectiveBalance, currentPrice, coin, isLong, currentUser, onBalanceChange, potentialWin]);
 
   if (!open) return null;
 
