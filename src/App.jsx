@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom";
 
 import CustomerServiceWidget from "./components/support/CustomerServiceWidget";
@@ -37,6 +38,10 @@ import { MarketProvider } from "./contexts/MarketContext";
 import { SystemSettingsProvider, useSystemSettings } from "./contexts/SystemSettingsContext";
 import MaintenanceScreen from "./components/MaintenanceScreen";
 
+// 🚨 NEW IMPORTS FOR THE BACKGROUND TIMER
+import { settleExpiredTrades } from "./services/tradeService";
+import { removeActiveOrder } from "./lib/orderStore";
+
 // OptionsTrading expects an onBack callback rather than being router-aware,
 // so this thin wrapper hooks it up to the router.
 function TradeRoute() {
@@ -68,6 +73,36 @@ function SupportWidgetGate() {
 }
 
 export default function App() {
+  // 🚨 BACKGROUND TIMER: Settles trades in DB and cleans up UI if user leaves the modal
+  useEffect(() => {
+    const checkTrades = async () => {
+      try {
+        // 1. Settle any expired trades in the database
+        await settleExpiredTrades();
+        
+        // 2. Clean up local UI "Open Orders" list so it doesn't get stuck at 00:00
+        const storedOrders = JSON.parse(localStorage.getItem("active_orders") || "[]");
+        const now = Date.now();
+        
+        storedOrders.forEach(order => {
+          if (now > order.startTime + (order.totalSeconds * 1000)) {
+            removeActiveOrder(order.id);
+          }
+        });
+      } catch (err) {
+        console.error("Background settlement error:", err);
+      }
+    };
+
+    // Run once immediately
+    checkTrades();
+
+    // Then run every 3 seconds
+    const interval = setInterval(checkTrades, 3000);
+
+    return () => clearInterval(interval);
+  }, []);
+
   return (
     <LanguageProvider>
       <BrowserRouter>
