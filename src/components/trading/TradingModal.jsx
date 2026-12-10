@@ -227,8 +227,8 @@ export default function TradingModal({
 
       if (activeUserId) {
         try {
-          // 🚨 The backend service does all the math and DB updates now!
-          await tradeService.createTrade({
+          // The backend service does all the math and DB updates
+          const savedTrade = await tradeService.createTrade({
             userId: activeUserId,
             coin: coin,
             direction: isLong ? 'long' : 'short',
@@ -239,30 +239,36 @@ export default function TradingModal({
             balanceBefore: balanceBeforeTrade,
           });
 
-          // Fetch the new balance from the database
+          // Read the result directly from what the database saved!
+          const isWin = savedTrade.result === "win";
+          const finalProfit = Number(savedTrade.profit);
+
+          // Fetch the new balance just for the UI display
           const { data: profile } = await supabase
             .from('profiles')
             .select('usdt')
             .eq('id', activeUserId)
             .single();
             
-          if (profile) {
-            const newBalance = profile.usdt || 0;
-            const isWin = newBalance > balanceBeforeTrade;
-            
-            if (mountedRef.current) {
-              clearInterval(priceRef.current);
-              setResult({ 
-                win: isWin, 
-                profit: Math.abs(newBalance - balanceBeforeTrade) 
-              });
-              setPhase('result');
-              setCountdown(0);
-              onBalanceChange?.(newBalance);
-            }
+          const newBalance = profile?.usdt || balanceAfterDeduction;
+
+          if (mountedRef.current) {
+            clearInterval(priceRef.current);
+            setResult({ 
+              win: isWin, 
+              profit: Math.abs(finalProfit) 
+            });
+            setPhase('result');
+            setCountdown(0);
+            onBalanceChange?.(newBalance);
           }
         } catch (err) {
           console.error("Failed to save trade:", err);
+          // Fallback just in case the database completely fails
+          if (mountedRef.current) {
+            setPhase('result');
+            setResult({ win: false, profit: 0 });
+          }
         }
       }
     };
