@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 
 // In-memory store for active orders shared across the app.
-// Lives outside any component so it survives modal close / navigation.
 let activeOrders = [];
 let listeners = [];
 
@@ -18,6 +17,11 @@ export function removeActiveOrder(id) {
 export function updateActiveOrder(id, updates) {
   activeOrders = activeOrders.map(o => o.id === id ? { ...o, ...updates } : o);
   listeners.forEach(fn => fn([...activeOrders]));
+}
+
+// 🚨 NEW: Allows App.jsx to check the memory for stuck orders
+export function getActiveOrders() {
+  return [...activeOrders];
 }
 
 export function useActiveOrders() {
