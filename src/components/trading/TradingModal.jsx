@@ -62,6 +62,7 @@ export default function TradingModal({
   balance = 0, balanceUSDT = 0, balanceCoin = 0,
   currentPrice: currentPriceProp = 0,
   onTradeComplete, onOrderComplete, onBalanceChange,
+  resultData // 🚨 Receives result from App.jsx background timer
 }) {
   const { coins } = useMarket();
 
@@ -86,6 +87,14 @@ export default function TradingModal({
 
   const [currentUser, setCurrentUser] = useState(null);
   const [realUsdtBalance, setRealUsdtBalance] = useState(0);
+
+  // 🚨 Instantly show result if opened by the background timer
+  useEffect(() => {
+    if (open && resultData) {
+      setResult(resultData);
+      setPhase('result');
+    }
+  }, [open, resultData]);
 
   useEffect(() => {
     async function loadUserAndBalance() {
@@ -206,7 +215,6 @@ export default function TradingModal({
       }
     }
 
-    // Save to DB immediately
     let dbTradeId = null;
     if (tradeUserId) {
       try {
