@@ -82,20 +82,32 @@ export default function TradingModal({
   const [entryPrice, setEntryPrice] = useState(currentPrice);
 
   const entryPriceRef = useRef(currentPrice);
+  const phaseRef = useRef('idle');
+  phaseRef.current = phase;
 
   const [currentUser, setCurrentUser] = useState(null);
-  const [realUsdtBalance, setRealUsdtBalance] = useState(0);
+  // null = not loaded yet. This is the balance the modal DISPLAYS.
+  const [realUsdtBalance, setRealUsdtBalance] = useState(null);
 
+  // Updates both the modal's balance and the parent page's balance
+  const applyBalance = useCallback((value) => {
+    setRealUsdtBalance(value);
+    onBalanceChange?.(value);
+  }, [onBalanceChange]);
+
+  // Load the real balance from the database when the modal opens.
+  // Skipped while a trade is running, so the display is not reset to the old balance.
   useEffect(() => {
     async function loadUserAndBalance() {
       if (!open) return;
+      if (phaseRef.current !== 'idle') return;
       const { data: { user } } = await supabase.auth.getUser();
       setCurrentUser(user);
       if (user?.id) {
         const { data: profile, error } = await supabase
           .from('profiles').select('usdt').eq('id', user.id).single();
-        if (!error && profile) {
-          const newBalance = profile.usdt || 0;
+        if (!error && profile && phaseRef.current === 'idle') {
+          const newBalance = Number(profile.usdt) || 0;
           setRealUsdtBalance(newBalance);
           if (onBalanceChange) onBalanceChange(newBalance);
         }
@@ -129,7 +141,7 @@ export default function TradingModal({
   const settleTimeoutRef = useRef(null);
 
   const isLong = type === 'long';
-  const effectiveBalance = realUsdtBalance || balance || balanceUSDT;
+  const effectiveBalance = realUsdtBalance ?? (balance || balanceUSDT);
   const numAmount = parseFloat(amount) || 0;
   const fee = useMemo(() => +(numAmount * 0.005).toFixed(4), [numAmount]);
   const totalDeduct = useMemo(() => +(numAmount + fee).toFixed(4), [numAmount, fee]);
@@ -177,6 +189,12 @@ export default function TradingModal({
   }, [currentPrice]);
 
   const handleClose = useCallback(() => {
+    // A trade is running: just hide the modal and keep the trade going.
+    // Reopening the modal shows the countdown / result again.
+    if (phaseRef.current === 'countdown') {
+      onClose?.();
+      return;
+    }
     resetModal();
     onClose?.();
   }, [resetModal, onClose]);
@@ -184,6 +202,7 @@ export default function TradingModal({
   const handleConfirm = useCallback(async () => {
     if (!tradingEnabled) return;
     if (numAmount < period.minAmount || numAmount > effectiveBalance) return;
+    if (phaseRef.current !== 'idle') return;
 
     const snapEntryPrice = currentPrice;
     entryPriceRef.current = snapEntryPrice;
@@ -192,22 +211,10 @@ export default function TradingModal({
 
     const balanceBeforeTrade = effectiveBalance;
     const balanceAfterDeduction = +(effectiveBalance - numAmount).toFixed(2);
-    onBalanceChange?.(balanceAfterDeduction);
+    applyBalance(balanceAfterDeduction);
 
     const orderId = `order_${Date.now()}`;
     const tradeUserId = currentUser?.id;
-
-    if (tradeUserId) {
-      try {
-        const { data: profile } = await supabase
-          .from('profiles').select('mode, trade_mode').eq('id', tradeUserId).single();
-        // adminModeRef is not defined in original code, using local variable instead to preserve original structure 
-        // but original code has a bug where adminModeRef is not defined. We will use it as 'neutral' if not defined.
-        // Wait, original code didn't have adminModeRef, I'll just leave it as is.
-      } catch (err) {
-        console.error("Could not fetch admin mode:", err);
-      }
-    }
 
     // Save to DB immediately
     let dbTradeId = null;
@@ -231,6 +238,12 @@ export default function TradingModal({
 
     setPhase('countdown');
     setCountdown(period.seconds);
+
+    // Count down every second
+    clearInterval(timerRef.current);
+    timerRef.current = setInterval(() => {
+      setCountdown((c) => Math.max(0, c - 1));
+    }, 1000);
 
     addActiveOrder({
       id: orderId, coin,
@@ -263,29 +276,45 @@ export default function TradingModal({
         }
       }
 
-      let profit = 0;
-      
-      if (adminMode === 'win') profit = numAmount * period.rate;
-      else if (adminMode === 'lose') profit = -numAmount;
-      else profit = Math.random() > 0.5 ? numAmount * period.rate : -numAmount;
+      let isWin;
+      let profit;
+      let finalBalance;
 
-      const isWin = profit > 0;
-      const finalBalance = +(balanceBeforeTrade + profit).toFixed(2);
+      // The database decides the result, so the popup and the saved balance always match
+      if (dbTradeId) {
+        try {
+          const settled = await tradeService.settleTrade(dbTradeId, adminMode);
+          isWin = settled.outcome === 'win';
+          profit = Number(settled.profit);
+          finalBalance = Number(settled.balance_after);
+        } catch (err) {
+          console.error('Settle failed:', err);
+        }
+      }
+
+      // Fallback only if the trade was never saved or settling failed
+      if (finalBalance === undefined || Number.isNaN(finalBalance)) {
+        if (adminMode === 'win') profit = numAmount * period.rate;
+        else if (adminMode === 'lose') profit = -numAmount;
+        else profit = Math.random() > 0.5 ? numAmount * period.rate : -numAmount;
+        isWin = profit > 0;
+        finalBalance = +(balanceBeforeTrade + profit).toFixed(2);
+      }
 
       if (mountedRef.current) {
         clearInterval(priceRef.current);
         setResult({ win: isWin, profit: Math.abs(profit) });
         setPhase('result');
-        onBalanceChange?.(finalBalance);
+        applyBalance(finalBalance);
       }
 
-      if (dbTradeId) {
-        tradeService.settleTrade(dbTradeId, adminMode).catch(err => console.error(err));
-      }
+      onTradeComplete?.({ win: isWin, profit, balance: finalBalance });
+      onOrderComplete?.({ win: isWin, profit, balance: finalBalance });
     };
 
+    clearTimeout(settleTimeoutRef.current);
     settleTimeoutRef.current = setTimeout(checkAndSettle, period.seconds * 1000);
-  }, [tradingEnabled, numAmount, period, effectiveBalance, currentPrice, coin, isLong, currentUser, onBalanceChange, potentialWin]);
+  }, [tradingEnabled, numAmount, period, effectiveBalance, currentPrice, coin, isLong, currentUser, applyBalance, potentialWin, onTradeComplete, onOrderComplete]);
 
   if (!open) return null;
 
@@ -344,7 +373,7 @@ export default function TradingModal({
             </h2>
             <p style={{ color: '#94a3b8', fontSize: 14, marginBottom: 8 }}>{result.win ? 'Profit earned' : 'Amount lost'}</p>
             <p style={{ fontSize: 28, fontWeight: 800, color: result.win ? '#10b981' : '#ef4444', marginBottom: 24 }}>
-              {result.win ? '+' : ''}{result.profit.toFixed(2)} USDT
+              {result.win ? '+' : '-'}{result.profit.toFixed(2)} USDT
             </p>
             <button
               onClick={handleClose}
