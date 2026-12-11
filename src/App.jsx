@@ -39,7 +39,6 @@ import { SystemSettingsProvider, useSystemSettings } from "./contexts/SystemSett
 import MaintenanceScreen from "./components/MaintenanceScreen";
 
 import { settleExpiredTrades } from "./services/tradeService";
-// 🚨 Import getActiveOrders
 import { getActiveOrders, removeActiveOrder } from "./lib/orderStore";
 
 function TradeRoute() {
@@ -73,14 +72,20 @@ export default function App() {
     const checkTrades = async () => {
       try {
         // 1. Settle any expired trades in the database
-        await settleExpiredTrades();
+        const settledTrades = await settleExpiredTrades();
         
-        // 2. Clean up local UI "Open Orders" list from memory
+        // 🚨 2. Dispatch an event so the UI knows to pop up the result automatically
+        if (settledTrades && settledTrades.length > 0) {
+          settledTrades.forEach(trade => {
+            window.dispatchEvent(new CustomEvent("tradeSettled", { detail: trade }));
+          });
+        }
+
+        // 3. Clean up local UI "Open Orders" list from memory
         const currentOrders = getActiveOrders();
         const now = Date.now();
         
         currentOrders.forEach(order => {
-          // If time is up (plus a 2 second buffer), remove it from the screen
           if (now > order.startTime + (order.totalSeconds * 1000) + 2000) {
             removeActiveOrder(order.id);
           }
