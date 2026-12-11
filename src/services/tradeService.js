@@ -1,16 +1,14 @@
 import { supabase } from "../lib/supabase";
 
-function calculateExitPrice(entryPrice, direction, adminResult, payoutPercent) {
+// result must be "win" or "lose" (the final outcome of the trade)
+function calculateExitPrice(entryPrice, direction, result) {
   const entry = Number(entryPrice);
-  const pct = 0.0008; 
+  const pct = 0.0008;
 
-  if (adminResult === "win") {
+  if (result === "win") {
     return +(entry * (direction === "long" ? 1 + pct : 1 - pct)).toFixed(2);
   }
-  if (adminResult === "lose") {
-    return +(entry * (direction === "long" ? 1 - pct : 1 + pct)).toFixed(2);
-  }
-  return +(entry * (1 + (Math.random() - 0.5) * 0.0002)).toFixed(2);
+  return +(entry * (direction === "long" ? 1 - pct : 1 + pct)).toFixed(2);
 }
 
 export async function createTrade({
@@ -28,7 +26,7 @@ export async function createTrade({
       entry_price: Number(entryPrice),
       status: "open",
       balance_before: balanceBefore,
-      expires_at: expiresAt, // Still save it, but the timer won't rely on it
+      expires_at: expiresAt,
     })
     .select()
     .single();
@@ -37,66 +35,85 @@ export async function createTrade({
   return data;
 }
 
-export async function settleTrade(tradeId, adminResult) {
-  const { data: trade } = await supabase
+export async function settleTrade(tradeId, adminResult = "neutral") {
+  const { data: trade, error: tradeErr } = await supabase
     .from("trade_history")
     .select("*")
     .eq("id", tradeId)
     .single();
 
-  if (!trade || trade.status === "closed") return null;
+  if (tradeErr || !trade) throw new Error(tradeErr?.message || "Trade not found");
 
-  let profit = 0;
-  let result = "neutral";
+  // Already settled by someone else: just return that result
+  if (trade.status === "closed") return trade;
 
-  if (adminResult === "win") {
-    profit = (Number(trade.amount) * Number(trade.payout_percent)) / 100;
-    result = "win";
-  } else if (adminResult === "lose") {
-    profit = -Number(trade.amount);
-    result = "lose";
-  } else {
-    if (Math.random() > 0.5) {
-      profit = (Number(trade.amount) * Number(trade.payout_percent)) / 100;
-      result = "win";
-    } else {
-      profit = -Number(trade.amount);
-      result = "lose";
-    }
-  }
+  const amount = Number(trade.amount);
+  const winProfit = +((amount * Number(trade.payout_percent)) / 100).toFixed(2);
 
-  profit = +profit.toFixed(2);
-  const exitPrice = calculateExitPrice(trade.entry_price, trade.direction, adminResult, trade.payout_percent);
-  const balanceAfter = +(Number(trade.balance_before) + profit).toFixed(2);
+  let result;
+  if (adminResult === "win") result = "win";
+  else if (adminResult === "lose") result = "lose";
+  else result = Math.random() > 0.5 ? "win" : "lose";
 
-  const { data, error } = await supabase
+  const profit = result === "win" ? winProfit : -amount;
+  const exitPrice = calculateExitPrice(trade.entry_price, trade.direction, result);
+
+  // Use the CURRENT balance so overlapping trades don't overwrite each other
+  const { data: profile, error: profErr } = await supabase
+    .from("profiles")
+    .select("usdt")
+    .eq("id", trade.user_id)
+    .single();
+
+  if (profErr || !profile) throw new Error(profErr?.message || "Profile not found");
+
+  const balanceAfter = +(Number(profile.usdt || 0) + profit).toFixed(2);
+
+  // Claim the trade first: only one caller can change open -> closed
+  const { data: closed, error } = await supabase
     .from("trade_history")
     .update({
       status: "closed",
       outcome: result,
-      profit: profit,
       result: result,
+      profit: profit,
       exit_price: exitPrice,
       balance_after: balanceAfter,
       closed_at: new Date().toISOString(),
     })
     .eq("id", tradeId)
+    .eq("status", "open")
     .select()
-    .single();
+    .maybeSingle();
 
   if (error) throw new Error(error.message);
 
-  await supabase
+  if (!closed) {
+    // Someone else settled it first, so return their result
+    const { data: existing } = await supabase
+      .from("trade_history")
+      .select("*")
+      .eq("id", tradeId)
+      .single();
+    return existing;
+  }
+
+  const { data: updated, error: updErr } = await supabase
     .from("profiles")
     .update({ usdt: balanceAfter })
-    .eq("id", trade.user_id);
+    .eq("id", trade.user_id)
+    .select();
 
-  return data;
+  if (updErr) throw new Error(updErr.message);
+  if (!updated || updated.length === 0) {
+    throw new Error("Balance update blocked (check Supabase RLS policy on profiles)");
+  }
+
+  return closed;
 }
 
-// 🚨 THE FIX: This no longer relies on the expires_at column.
+// Settles any open trades whose time is up (does not rely on expires_at)
 export async function settleExpiredTrades() {
-  // Fetch ALL open trades
   const { data: openTrades, error } = await supabase
     .from("trade_history")
     .select("*")
@@ -111,21 +128,25 @@ export async function settleExpiredTrades() {
   const now = new Date().getTime();
 
   for (const trade of openTrades) {
-    // Calculate when it should end based on created_at + timeframe (e.g., '1m' = 60000ms)
     const mins = parseInt(trade.timeframe) || 1;
     const createdTime = new Date(trade.created_at).getTime();
-    const expiryTime = createdTime + (mins * 60 * 1000);
+    const expiryTime = createdTime + mins * 60 * 1000;
 
-    // If current time is past the expiry (plus a 2-second buffer), settle it!
+    // Past expiry (plus a 2-second buffer): settle it
     if (now > expiryTime + 2000) {
       const { data: profile } = await supabase
         .from("profiles")
         .select("mode, trade_mode")
         .eq("id", trade.user_id)
         .single();
-        
-      const userMode = profile?.mode || profile?.trade_mode || 'neutral';
-      await settleTrade(trade.id, userMode);
+
+      const userMode = profile?.mode || profile?.trade_mode || "neutral";
+
+      try {
+        await settleTrade(trade.id, userMode);
+      } catch (err) {
+        console.error("Failed to settle trade", trade.id, err);
+      }
     }
   }
 }
