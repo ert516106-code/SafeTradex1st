@@ -28,20 +28,12 @@ export async function createTrade({
       entry_price: Number(entryPrice),
       status: "open",
       balance_before: balanceBefore,
-      expires_at: expiresAt,
+      expires_at: expiresAt, // Still save it, but the timer won't rely on it
     })
     .select()
     .single();
 
   if (error) throw new Error(error.message);
-
-  // Deduct the balance from the database immediately when the trade starts
-  const { data: profile } = await supabase.from("profiles").select("usdt").eq("id", userId).single();
-  if (profile) {
-    const newBalance = Number(profile.usdt || 0) - Number(amount);
-    await supabase.from("profiles").update({ usdt: newBalance }).eq("id", userId);
-  }
-
   return data;
 }
 
@@ -94,20 +86,17 @@ export async function settleTrade(tradeId, adminResult) {
 
   if (error) throw new Error(error.message);
 
-  // If they win, add the trade amount + profit back to their balance
-  if (result === "win") {
-    const { data: profile } = await supabase.from("profiles").select("usdt").eq("id", trade.user_id).single();
-    if (profile) {
-      const currentBal = Number(profile.usdt || 0);
-      const finalBal = currentBal + Number(trade.amount) + profit;
-      await supabase.from("profiles").update({ usdt: finalBal }).eq("id", trade.user_id);
-    }
-  }
+  await supabase
+    .from("profiles")
+    .update({ usdt: balanceAfter })
+    .eq("id", trade.user_id);
 
   return data;
 }
 
+// 🚨 THE FIX: This no longer relies on the expires_at column.
 export async function settleExpiredTrades() {
+  // Fetch ALL open trades
   const { data: openTrades, error } = await supabase
     .from("trade_history")
     .select("*")
@@ -115,18 +104,19 @@ export async function settleExpiredTrades() {
 
   if (error) {
     console.error("Error fetching open trades:", error);
-    return [];
+    return;
   }
-  if (!openTrades || openTrades.length === 0) return [];
+  if (!openTrades || openTrades.length === 0) return;
 
   const now = new Date().getTime();
-  const settledTrades = [];
 
   for (const trade of openTrades) {
+    // Calculate when it should end based on created_at + timeframe (e.g., '1m' = 60000ms)
     const mins = parseInt(trade.timeframe) || 1;
     const createdTime = new Date(trade.created_at).getTime();
     const expiryTime = createdTime + (mins * 60 * 1000);
 
+    // If current time is past the expiry (plus a 2-second buffer), settle it!
     if (now > expiryTime + 2000) {
       const { data: profile } = await supabase
         .from("profiles")
@@ -135,12 +125,9 @@ export async function settleExpiredTrades() {
         .single();
         
       const userMode = profile?.mode || profile?.trade_mode || 'neutral';
-      const settled = await settleTrade(trade.id, userMode);
-      if (settled) settledTrades.push(settled);
+      await settleTrade(trade.id, userMode);
     }
   }
-  
-  return settledTrades;
 }
 
 export async function getUserTrades(userId) {
@@ -149,6 +136,17 @@ export async function getUserTrades(userId) {
     .select("*")
     .eq("user_id", userId)
     .order("created_at", { ascending: false });
+
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+export async function getRecentTrades(limit = 50) {
+  const { data, error } = await supabase
+    .from("trade_history")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit);
 
   if (error) throw new Error(error.message);
   return data || [];
