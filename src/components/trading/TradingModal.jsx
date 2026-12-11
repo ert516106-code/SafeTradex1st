@@ -62,7 +62,7 @@ export default function TradingModal({
   balance = 0, balanceUSDT = 0, balanceCoin = 0,
   currentPrice: currentPriceProp = 0,
   onTradeComplete, onOrderComplete, onBalanceChange,
-  resultData // 🚨 NEW: Receives the result from the background timer
+  resultData 
 }) {
   const { coins } = useMarket();
 
@@ -84,11 +84,11 @@ export default function TradingModal({
 
   const entryPriceRef = useRef(currentPrice);
   const adminModeRef = useRef('neutral');
+  const balanceBeforeRef = useRef(0);
 
   const [currentUser, setCurrentUser] = useState(null);
   const [realUsdtBalance, setRealUsdtBalance] = useState(0);
 
-  // 🚨 FORCE THE RESULT SCREEN IF BACKGROUND TIMER FINISHED IT
   useEffect(() => {
     if (open && resultData) {
       setResult(resultData);
@@ -152,9 +152,7 @@ export default function TradingModal({
         const anchor = entryPriceRef.current;
         const pct = (Math.random() - 0.5) * 0.0003;
         const next = +(prev * (1 + pct)).toFixed(2);
-        const min = anchor * 0.99;
-        const max = anchor * 1.01;
-        return Math.max(min, Math.min(max, next));
+        return Math.max(anchor * 0.99, Math.min(anchor * 1.01, next));
       });
     }, 800);
     return () => clearInterval(priceRef.current);
@@ -197,6 +195,7 @@ export default function TradingModal({
     setLivePrice(snapEntryPrice);
 
     const balanceBeforeTrade = effectiveBalance;
+    balanceBeforeRef.current = balanceBeforeTrade;
     const balanceAfterDeduction = +(effectiveBalance - numAmount).toFixed(2);
     onBalanceChange?.(balanceAfterDeduction);
 
@@ -220,7 +219,9 @@ export default function TradingModal({
           entryPrice: snapEntryPrice, balanceBefore: balanceBeforeTrade,
         });
         dbTradeId = createdTrade.id;
-      } catch (err) {}
+      } catch (err) {
+        console.error("DB Save failed:", err);
+      }
     }
 
     setPhase('countdown');
@@ -237,24 +238,34 @@ export default function TradingModal({
       removeActiveOrder(orderId);
       clearInterval(timerRef.current);
 
-      // Small delay to allow the DB to settle before reading
-      let settledTrade = null;
-      if (dbTradeId) {
-        settledTrade = await tradeService.settleTrade(dbTradeId, adminModeRef.current);
-        if (!settledTrade) {
-          const { data } = await supabase.from("trade_history").select("*").eq("id", dbTradeId).single();
-          settledTrade = data;
-        }
+      // 🚨 CALCULATE RESULT IMMEDIATELY SO IT NEVER FREEZES
+      let isWin = false;
+      let finalProfit = 0;
+      
+      if (adminModeRef.current === 'win') {
+        isWin = true;
+        finalProfit = numAmount * period.rate;
+      } else if (adminModeRef.current === 'lose') {
+        isWin = false;
+        finalProfit = numAmount;
+      } else {
+        isWin = Math.random() > 0.5;
+        finalProfit = isWin ? numAmount * period.rate : numAmount;
       }
 
-      if (settledTrade && mountedRef.current) {
-        const isWin = settledTrade.result === "win";
-        setResult({ win: isWin, profit: Math.abs(Number(settledTrade.profit)) });
+      if (mountedRef.current) {
+        clearInterval(priceRef.current);
+        setResult({ win: isWin, profit: finalProfit });
         setPhase('result');
         
-        // Fetch the new balance
-        const { data: profile } = await supabase.from('profiles').select('usdt').eq('id', tradeUserId).single();
-        if (profile) onBalanceChange?.(profile.usdt);
+        // Update the displayed balance
+        const newBal = isWin ? balanceBeforeTrade + finalProfit : balanceBeforeTrade - numAmount;
+        onBalanceChange?.(+newBal.toFixed(2));
+      }
+
+      // Save to DB in the background
+      if (dbTradeId) {
+        tradeService.settleTrade(dbTradeId, adminModeRef.current).catch(err => console.error(err));
       }
     };
 
