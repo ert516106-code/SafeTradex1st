@@ -77,7 +77,6 @@ export default function OptionsTrading() {
 
   const marketData = useBinanceTicker(selected.binance);
 
-  // 🚨 THIS LISTENS FOR THE BACKGROUND TIMER
   useEffect(() => {
     const handleTradeSettled = (e) => {
       const trade = e.detail;
@@ -94,7 +93,6 @@ export default function OptionsTrading() {
     return () => window.removeEventListener("tradeSettled", handleTradeSettled);
   }, []);
 
-  // 🚨 THIS REFRESHES THE BALANCE ON THE SCREEN
   const refreshBalance = async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (user) {
@@ -228,7 +226,7 @@ export default function OptionsTrading() {
       <TradingModal
         open={modal.open}
         type={modal.type}
-        resultData={modal.resultData} // 🚨 Passes the result to the Modal!
+        resultData={modal.resultData}
         coin={selected.ticker}
         balance={balance}
         currentPrice={marketData.price}
