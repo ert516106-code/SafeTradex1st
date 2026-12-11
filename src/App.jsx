@@ -74,7 +74,7 @@ export default function App() {
         // 1. Settle any expired trades in the database
         const settledTrades = await settleExpiredTrades();
         
-        // 🚨 2. Dispatch an event so the UI knows to pop up the result automatically
+        // 🚨 2. Shout out an event so the UI knows to pop the modal up!
         if (settledTrades && settledTrades.length > 0) {
           settledTrades.forEach(trade => {
             window.dispatchEvent(new CustomEvent("tradeSettled", { detail: trade }));
@@ -96,7 +96,7 @@ export default function App() {
     };
 
     checkTrades();
-    const interval = setInterval(checkTrades, 3000);
+    const interval = setInterval(checkTrades, 2000);
 
     return () => clearInterval(interval);
   }, []);
